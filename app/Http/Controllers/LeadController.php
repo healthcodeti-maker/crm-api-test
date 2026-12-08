@@ -121,7 +121,7 @@ class LeadController extends Controller
     )]
     public function store(StoreLeadRequest $request)
     {
-        $lead = Lead::create($request->all());
+        $lead = Lead::create($request->validated());
 
         return response()->json($lead, 201);
     }
@@ -166,14 +166,14 @@ class LeadController extends Controller
             return response()->json(['error' => 'Lead not found'], 404);
         }
 
-        $request->validate([
-            'name' => 'sometimes|required|string|max:255',
-            'email' => 'sometimes|required|email|unique:leads,email',
-            'phone' => 'nullable|string',
+        $data = $request->validate([
+            'name'    => 'sometimes|required|string|max:255',
+            'email'   => 'sometimes|required|email|unique:leads,email',
+            'phone'   => 'nullable|string',
             'company' => 'nullable|string',
-            'source' => 'sometimes|string',
-            'status' => 'sometimes|in:' . implode(',', Lead::STATUSES),
-            'notes' => 'nullable|string',
+            'source'  => 'sometimes|string',
+            'status'  => 'sometimes|in:' . implode(',', Lead::STATUSES),
+            'notes'   => 'nullable|string'
         ]);
 
         // Leads ganhos ou perdidos não podem mais mudar de status
@@ -181,7 +181,7 @@ class LeadController extends Controller
             return response()->json(['message' => 'Não é possível alterar o status de um lead finalizado'], 400);
         }
 
-        $lead->update($request->all());
+        $lead->update($data);
 
         return response()->json($lead);
     }

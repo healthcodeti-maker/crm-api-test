@@ -37,21 +37,24 @@ class SyncLeads extends Command
         foreach ($leads as $item) {
             $lead = Lead::firstOrNew(['external_id' => $item['id']]);
 
-            $lead->fill([
-                'name' => $item['name'],
-                'email' => $item['email'],
-                'phone' => $item['phone'],
-                'company' => $item['company'],
-                'source' => $item['source'],
-                'created_at' => $item['created_at'],
-                'raw_payload' => json_encode($item),
-                'synced_at' => now(),
-            ]);
+            $lead->forceFill(
+                [
+                    'external_id' => $item['id'],
+                    'name'        => $item['name'],
+                    'email'       => $item['email'],
+                    'phone'       => $item['phone'],
+                    'company'     => $item['company'],
+                    'source'      => $item['source'],
+                    'created_at'  => $item['created_at'],
+                    'raw_payload' => json_encode($item),
+                    'synced_at'   => now(),
+                ]
+            );
 
             // Depois da importação, status e observações ficam por conta do time comercial
             if (! $lead->exists) {
                 $lead->status = $item['status'];
-                $lead->notes = $item['notes'];
+                $lead->notes  = $item['notes'];
             }
 
             $lead->save();
