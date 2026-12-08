@@ -3,10 +3,12 @@
 namespace App\Http\Controllers;
 
 use App\Http\Requests\StoreLeadRequest;
+use App\Services\CrmApiClient;
 use App\Http\Resources\LeadResource;
 use App\Models\Lead;
 use Illuminate\Http\Request;
 use OpenApi\Attributes as OA;
+use Illuminate\Validation\Rule;
 
 class LeadController extends Controller
 {
@@ -119,7 +121,7 @@ class LeadController extends Controller
         ),
         tags: ['Leads'],
         responses: [
-            new OA\Response(response: 201, description: 'Lead criado', content: new OA\JsonContent(ref: '#/components/schemas/Lead')),
+            new OA\Response(response: 201, description: 'Lead criado', content: new OA\JsonContent(properties: [new OA\Property(property: 'data', ref: '#/components/schemas/Lead')])),
             new OA\Response(response: 401, description: 'X-Api-Key ausente ou inválida', content: new OA\JsonContent(ref: '#/components/schemas/Message')),
             new OA\Response(response: 422, description: 'Dados inválidos', content: new OA\JsonContent(ref: '#/components/schemas/ValidationError')),
         ],
@@ -128,7 +130,7 @@ class LeadController extends Controller
     {
         $lead = Lead::create($request->validated());
 
-        return response()->json($lead, 201);
+        return (new LeadResource($lead))->response()->setStatusCode(201);
     }
 
     #[OA\Put(
@@ -152,14 +154,10 @@ class LeadController extends Controller
         tags: ['Leads'],
         parameters: [new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer'))],
         responses: [
-            new OA\Response(response: 200, description: 'Lead atualizado', content: new OA\JsonContent(ref: '#/components/schemas/Lead')),
+            new OA\Response(response: 200, description: 'Lead atualizado', content: new OA\JsonContent(properties: [new OA\Property(property: 'data', ref: '#/components/schemas/Lead')])),
             new OA\Response(response: 400, description: 'Lead finalizado (WON/LOST) não pode mudar de status', content: new OA\JsonContent(ref: '#/components/schemas/Message')),
             new OA\Response(response: 401, description: 'X-Api-Key ausente ou inválida', content: new OA\JsonContent(ref: '#/components/schemas/Message')),
-            new OA\Response(
-                response: 404,
-                description: 'Lead não encontrado',
-                content: new OA\JsonContent(properties: [new OA\Property(property: 'error', type: 'string', example: 'Lead not found')]),
-            ),
+            new OA\Response(response: 404, description: 'Lead não encontrado', content: new OA\JsonContent(ref: '#/components/schemas/Message')),
             new OA\Response(response: 422, description: 'Dados inválidos', content: new OA\JsonContent(ref: '#/components/schemas/ValidationError')),
         ],
     )]
@@ -168,27 +166,29 @@ class LeadController extends Controller
         $lead = Lead::find($id);
 
         if (!$lead) {
-            return response()->json(['error' => 'Lead not found'], 404);
+            return response()->json(['message' => 'Lead não encontrado'], 404);
         }
+        // Só consulta o CRM quando o PUT envia source
+        $sources = $request->has('source') ? (new CrmApiClient())->getSources() : [];
 
         $data = $request->validate([
             'name'    => 'sometimes|required|string|max:255',
-            'email'   => 'sometimes|required|email|unique:leads,email',
-            'phone'   => 'nullable|string',
-            'company' => 'nullable|string',
-            'source'  => 'sometimes|string',
+            'email'   => ['sometimes', 'required', 'email', Rule::unique('leads', 'email')->ignore($lead->id)],
+            'phone'   => 'nullable|string|max:20',
+            'company' => 'nullable|string|max:255',
+            'source'  => ['sometimes', 'required', Rule::in(array_merge($sources, [$lead->source]))],
             'status'  => 'sometimes|in:' . implode(',', Lead::STATUSES),
-            'notes'   => 'nullable|string'
+            'notes'   => 'nullable|string',
         ]);
 
         // Leads ganhos ou perdidos não podem mais mudar de status
-        if ($lead->status != $request->status && in_array($lead->status, ['WON', 'LOST'])) {
+        if ($request->filled('status') && $request->status !== $lead->status && $lead->isClosed()) {
             return response()->json(['message' => 'Não é possível alterar o status de um lead finalizado'], 400);
         }
 
         $lead->update($data);
 
-        return response()->json($lead);
+        return new LeadResource($lead);
     }
 
     #[OA\Delete(

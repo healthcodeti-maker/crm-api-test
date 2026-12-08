@@ -203,3 +203,128 @@ Automatizados (`tests/Feature/LeadApiTest.php`):
 - O filtro continuava valendo quando o termo estava no nome. Só os resultados encontrados pelo e-mail ou pela empresa escapavam, por isso o bug passava despercebido em testes rápidos.
 - O teste `test_can_search_leads` existente só verificava o status 200, por isso não pegou o bug. Ele foi ajustado para conferir também os resultados retornados.
 
+# 5. Edição de lead bloqueada
+
+## Problema
+O `update` tinha duas regras:
+
+- **Lead finalizado:** a checagem `$lead->status != $request->status` rodava mesmo quando o PUT não enviava `status`.
+    Nesse caso `$request->status` é `null`, a comparação dá `true` e qualquer edição num lead WON ou LOST voltava 400 "Não é possível alterar o status de um lead finalizado", até para mudar só as `notes`.
+- **E-mail:** a regra `unique` comparava o e-mail com todos os leads, inclusive o próprio. Um PUT que reenviava o e-mail atual do lead voltava 422 "The email has already been taken".
+
+## Local
+`app/Http/Controllers/LeadController.php`
+
+## Impacto
+Depois de fechar um lead, o time comercial não conseguia mais registrar notas nem corrigir telefone ou empresa caso houvesse mudança. Um formulário de edição que envia todos os campos,
+o que é o comportamento comum de um front-end, falhava sempre por causa do e-mail.
+
+## Risco
+🟠 Alto.
+
+## Recomendação
+Bloquear só quando o status é enviado e é diferente do atual já que tem regra definida de status, e ignorar o próprio lead na regra de e-mail único.
+
+## Justificativa
+A regra de negócio é "lead finalizado não muda de status", porem um "lead finalizado não pode ser editado" é outra coisa. As duas correções mantêm as proteções originais e só removem os bloqueios indevidos.
+
+## Alteração implementada
+```php
+use Illuminate\Validation\Rule;
+
+'email' => ['sometimes', 'required', 'email', Rule::unique('leads', 'email')->ignore($lead->id)],
+
+if ($request->filled('status') && $request->status !== $lead->status && $lead->isClosed()) {
+```
+- `ignore($lead->id)`: a checagem de duplicidade pula o próprio lead. O e-mail de outro lead continua bloqueado.
+- `filled('status')`: o bloqueio só é avaliado quando o status é enviado. A troca de `!=` por `!==` evita a comparação com conversão de tipos.
+
+Commit: `[fix-update] - permite editar lead finalizado e manter o próprio e-mail`
+
+## Testes
+Manual, pelo Insomnia, com `PUT /api/leads/{id}`:
+
+| Cenário | Antes | Depois |
+|---|---|---|
+| Lead WON, envia só `notes` | 400 ❌ | 200 ✅ |
+| Lead WON, envia `status: NEW` | 400 | 400 ✅ (regra mantida) |
+| Reenvia o próprio e-mail | 422 ❌ | 200 ✅ |
+| Envia o e-mail de outro lead | 422 | 422 ✅ (regra mantida) |
+
+Automatizados (`tests/Feature/LeadApiTest.php`):
+- `test_can_update_notes_of_closed_lead`
+- `test_cannot_change_status_of_closed_lead`
+- `test_update_allows_keeping_same_email`
+- `test_update_rejects_email_of_another_lead`
+
+## Observações
+- O bug do lead finalizado apareceu antes, em: `test_update_ignores_internal_fields` falhava de forma intermitente quando a factory sorteava WON ou LOST.
+
+# 6. PUT aceitava origem inválida e respondia diferente do GET
+
+## Problema
+Revisando o `update`, apareceram mais problemas:
+
+- **Origem sem validação:** o PUT aceitava qualquer texto em `source` (`sometimes|string`), enquanto o POST valida contra as origens cadastradas no CRM (`Rule::in($sources)`). Um PUT com `{"source": "QUALQUER COISA"}` respondia 200.
+- **Resposta em outro formato:** `update` e `store` devolviam o model cru (`response()->json($lead)`), enquanto o `show` usa `LeadResource`. A resposta vinha sem o envelope `data` e incluía `raw_payload` (o JSON original do CRM) e `synced_at`, porque o model não tem `$hidden`.
+- **Limites diferentes:** `phone` e `company` tinham `max:20` e `max:255` no POST e nenhum limite no PUT.
+- **404 diferente:** o `update` respondia `{"error": "Lead not found"}`, e o `show`, `{"message": "Lead não encontrado"}`.
+
+## Local
+`app/Http/Controllers/LeadController.php` (`update` e `store`)
+
+## Impacto
+Origens inexistentes poderiam entrar na base e sujar o filtro por origem e os relatórios de marketing. O front precisava tratar dois formatos de resposta para o mesmo recurso, e dados internos do sync apareciam para quem chamava a API. Pelo PUT entravam valores que o POST recusaria.
+
+Com a correção, POST e PUT seguem as mesmas regras, e todas as rotas de lead respondem no mesmo formato, sem dados internos.
+
+## Risco
+🟠 Alto (origem). 🟡 Médio (formato e dados internos). 🟢 Baixo (limites e 404).
+
+## Recomendação
+Usar no PUT as mesmas regras do POST e devolver sempre o `LeadResource`.
+
+## Justificativa
+O mesmo recurso não pode ter regras diferentes conforme a rota que o grava. O `LeadResource` já existia e já era usado no `show`; bastou usá-lo nos outros métodos.
+
+## Alteração implementada
+```php
+// Só consulta o CRM quando o PUT envia source
+$sources = $request->has('source') ? (new CrmApiClient())->getSources() : [];
+
+'phone'   => 'nullable|string|max:20',
+'company' => 'nullable|string|max:255',
+'source'  => ['sometimes', 'required', Rule::in(array_merge($sources, [$lead->source]))],
+
+return new LeadResource($lead);                                    // update
+return (new LeadResource($lead))->response()->setStatusCode(201); // store
+```
+- O CRM só é chamado quando o PUT envia `source`. Editar `notes` ou `status` continua funcionando com o CRM fora do ar.
+- `array_merge(..., [$lead->source])` aceita a origem atual do lead, mesmo que o CRM a tenha desativado. Sem isso, um formulário que reenvia todos os campos travaria esses leads com status 422, o mesmo tipo de bug do e-mail.
+- O 404 do `update` passou a usar a mesma mensagem do `show`.
+- As respostas 200 e 201 do Swagger foram ajustadas para o envelope `data`.
+
+Commit: `[fix-update] - valida origem no PUT e padroniza resposta com LeadResource`
+
+## Testes
+Manual, pelo Insomnia, com `Accept: application/json`:
+
+| Cenário | Antes | Depois |
+|---|---|---|
+| PUT com `source` inexistente | 200 ❌ | 422 ✅ |
+| PUT reenviando a origem atual, fora da lista do CRM | 200 | 200 ✅ |
+| PUT com `phone` de 21 caracteres | 200 ❌ | 422 ✅ |
+| PUT só com `notes` | model cru, com `raw_payload` ❌ | lead dentro de `data`, sem campos internos ✅ |
+| PUT em id inexistente | 404 `{"error": "Lead not found"}` | 404 `{"message": "Lead não encontrado"}` ✅ |
+| POST válido | 201, model cru ❌ | 201, lead dentro de `data` ✅ |
+
+Automatizados (`tests/Feature/LeadApiTest.php`):
+- `test_update_requires_valid_source`
+- `test_update_allows_keeping_current_source_not_in_crm_list`
+- `test_update_rejects_phone_longer_than_20_chars`
+- `test_update_returns_404_when_lead_does_not_exist`
+- `test_update_returns_lead_resource_without_internal_fields`
+- `test_store_returns_lead_resource`
+
+## Observações
+- **Mudança de contrato:** a resposta do POST e do PUT agora vem dentro de `data`. O teste `test_store_ignores_internal_fields` quebrou por isso: lia `json('id')` e passou a ler `json('data.id')`. Quem consome a API (dashboard, automações) e lê o `id` na raiz vai quebrar do mesmo jeito. Como o GET já usava `data`, padronizar é o certo, mas é geralmente é necessário avisar quem consome a api para se adequar antes de subir.

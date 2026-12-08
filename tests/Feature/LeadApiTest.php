@@ -297,7 +297,7 @@ class LeadApiTest extends TestCase
             'raw_payload' => 'hack',
         ])->assertStatus(201);
 
-        $lead = Lead::find($response->json('id'));
+        $lead = Lead::find($response->json('data.id'));
         $this->assertNull($lead->external_id);
         $this->assertNull($lead->raw_payload);
     }
@@ -346,6 +346,105 @@ class LeadApiTest extends TestCase
         $this->getJson('/api/leads?status=')
             ->assertStatus(200)
             ->assertJsonCount(3, 'data');
+    }
+
+      public function test_can_update_notes_of_closed_lead()
+    {
+        $lead = Lead::factory()->create(['status' => 'WON']);
+
+        $this->putJson("/api/leads/{$lead->id}", ['notes' => 'cliente pediu nota fiscal'])
+            ->assertStatus(200);
+
+        $this->assertSame('cliente pediu nota fiscal', $lead->fresh()->notes);
+    }
+
+    public function test_cannot_change_status_of_closed_lead()
+    {
+        $lead = Lead::factory()->create(['status' => 'WON']);
+
+        $this->putJson("/api/leads/{$lead->id}", ['status' => 'NEW'])
+            ->assertStatus(400);
+
+        $this->assertSame('WON', $lead->fresh()->status);
+    }
+
+    public function test_update_allows_keeping_same_email()
+    {
+        $lead = Lead::factory()->create(['email' => 'joana@exemplo.com', 'status' => 'NEW']);
+
+        $this->putJson("/api/leads/{$lead->id}", ['email' => 'joana@exemplo.com', 'name' => 'Joana Silva'])
+            ->assertStatus(200);
+    }
+
+    public function test_update_rejects_email_of_another_lead()
+    {
+        Lead::factory()->create(['email' => 'outro@exemplo.com']);
+        $lead = Lead::factory()->create(['status' => 'NEW']);
+
+        $this->putJson("/api/leads/{$lead->id}", ['email' => 'outro@exemplo.com'])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('email');
+    }
+
+    // Origem, limites e formato da resposta
+
+    public function test_update_requires_valid_source()
+    {
+        $this->fakeSources();
+        $lead = Lead::factory()->create(['status' => 'NEW', 'source' => 'WEBSITE']);
+
+        $this->putJson("/api/leads/{$lead->id}", ['source' => 'TELEGRAM'])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('source');
+    }
+
+    public function test_update_allows_keeping_current_source_not_in_crm_list()
+    {
+        $this->fakeSources();
+        $lead = Lead::factory()->create(['status' => 'NEW', 'source' => 'FACEBOOK']);
+
+        $this->putJson("/api/leads/{$lead->id}", ['source' => 'FACEBOOK', 'notes' => 'ok'])
+            ->assertStatus(200);
+    }
+
+    public function test_update_rejects_phone_longer_than_20_chars()
+    {
+        $lead = Lead::factory()->create(['status' => 'NEW']);
+
+        $this->putJson("/api/leads/{$lead->id}", ['phone' => str_repeat('9', 21)])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('phone');
+    }
+
+    public function test_update_returns_404_when_lead_does_not_exist()
+    {
+        $this->putJson('/api/leads/99999', ['notes' => 'ok'])
+            ->assertStatus(404)
+            ->assertJson(['message' => 'Lead não encontrado']);
+    }
+
+    public function test_update_returns_lead_resource_without_internal_fields()
+    {
+        $lead = Lead::factory()->create(['status' => 'NEW']);
+
+        $this->putJson("/api/leads/{$lead->id}", ['notes' => 'ok'])
+            ->assertStatus(200)
+            ->assertJsonPath('data.notes', 'ok')
+            ->assertJsonMissingPath('data.raw_payload');
+    }
+
+    public function test_store_returns_lead_resource()
+    {
+        $this->fakeSources();
+
+        $this->postJson('/api/leads', [
+            'name'   => 'Paula Reis',
+            'email'  => 'paula.reis@exemplo.com',
+            'source' => 'WEBSITE',
+        ])
+            ->assertStatus(201)
+            ->assertJsonPath('data.email', 'paula.reis@exemplo.com')
+            ->assertJsonMissingPath('data.raw_payload');
     }
 
 
