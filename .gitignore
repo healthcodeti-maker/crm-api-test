@@ -19,3 +19,6 @@ yarn-error.log
 /database/*.sqlite-journal
 /storage/logs/*.log
 /bootstrap/cache/*.php
+
+# Documentação OpenAPI gerada (php artisan l5-swagger:generate)
+/storage/api-docs

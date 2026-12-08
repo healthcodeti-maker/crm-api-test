@@ -6,9 +6,36 @@ use App\Http\Requests\StoreLeadRequest;
 use App\Http\Resources\LeadResource;
 use App\Models\Lead;
 use Illuminate\Http\Request;
+use OpenApi\Attributes as OA;
 
 class LeadController extends Controller
 {
+    #[OA\Get(
+        path: '/leads',
+        summary: 'Lista leads',
+        tags: ['Leads'],
+        parameters: [
+            new OA\Parameter(name: 'status', in: 'query', required: false, schema: new OA\Schema(ref: '#/components/schemas/LeadStatus')),
+            new OA\Parameter(name: 'source', in: 'query', required: false, schema: new OA\Schema(ref: '#/components/schemas/LeadSource')),
+            new OA\Parameter(name: 'search', in: 'query', required: false, description: 'Busca por nome, e-mail ou empresa', schema: new OA\Schema(type: 'string')),
+        ],
+        responses: [
+            new OA\Response(
+                response: 200,
+                description: 'Lista de leads com total e resumo por status',
+                content: new OA\JsonContent(properties: [
+                    new OA\Property(property: 'data', type: 'array', items: new OA\Items(ref: '#/components/schemas/Lead')),
+                    new OA\Property(property: 'total', type: 'integer', example: 1),
+                    new OA\Property(
+                        property: 'summary',
+                        type: 'object',
+                        example: ['NEW' => 1, 'CONTACTED' => 0, 'QUALIFIED' => 0, 'PROPOSAL' => 0, 'WON' => 0, 'LOST' => 0],
+                        additionalProperties: new OA\AdditionalProperties(type: 'integer'),
+                    ),
+                ]),
+            ),
+        ],
+    )]
     public function index(Request $request)
     {
         $query = Lead::query();
@@ -41,6 +68,20 @@ class LeadController extends Controller
         ]);
     }
 
+    #[OA\Get(
+        path: '/leads/{id}',
+        summary: 'Detalha um lead',
+        tags: ['Leads'],
+        parameters: [new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer'))],
+        responses: [
+            new OA\Response(
+                response: 200,
+                description: 'Lead encontrado',
+                content: new OA\JsonContent(properties: [new OA\Property(property: 'data', ref: '#/components/schemas/Lead')]),
+            ),
+            new OA\Response(response: 404, description: 'Lead não encontrado', content: new OA\JsonContent(ref: '#/components/schemas/Message')),
+        ],
+    )]
     public function show($id)
     {
         $lead = Lead::find($id);
@@ -52,6 +93,32 @@ class LeadController extends Controller
         return new LeadResource($lead);
     }
 
+    #[OA\Post(
+        path: '/leads',
+        summary: 'Cria um lead',
+        security: [['ApiKey' => []]],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ['name', 'email', 'source'],
+                properties: [
+                    new OA\Property(property: 'name', type: 'string', maxLength: 255, example: 'Maria Souza'),
+                    new OA\Property(property: 'email', type: 'string', format: 'email', example: 'maria.souza@example.com'),
+                    new OA\Property(property: 'phone', type: 'string', nullable: true, example: '(11) 91234-5678'),
+                    new OA\Property(property: 'company', type: 'string', nullable: true, example: 'Padaria Exemplo'),
+                    new OA\Property(property: 'source', ref: '#/components/schemas/LeadSource'),
+                    new OA\Property(property: 'status', ref: '#/components/schemas/LeadStatus'),
+                    new OA\Property(property: 'notes', type: 'string', nullable: true, example: 'Pediu orçamento'),
+                ],
+            ),
+        ),
+        tags: ['Leads'],
+        responses: [
+            new OA\Response(response: 201, description: 'Lead criado', content: new OA\JsonContent(ref: '#/components/schemas/Lead')),
+            new OA\Response(response: 401, description: 'X-Api-Key ausente ou inválida', content: new OA\JsonContent(ref: '#/components/schemas/Message')),
+            new OA\Response(response: 422, description: 'Dados inválidos', content: new OA\JsonContent(ref: '#/components/schemas/ValidationError')),
+        ],
+    )]
     public function store(StoreLeadRequest $request)
     {
         $lead = Lead::create($request->all());
@@ -59,6 +126,38 @@ class LeadController extends Controller
         return response()->json($lead, 201);
     }
 
+    #[OA\Put(
+        path: '/leads/{id}',
+        summary: 'Atualiza um lead',
+        security: [['ApiKey' => []]],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                properties: [
+                    new OA\Property(property: 'name', type: 'string', maxLength: 255, example: 'Maria Souza'),
+                    new OA\Property(property: 'email', type: 'string', format: 'email', example: 'maria.souza@example.com'),
+                    new OA\Property(property: 'phone', type: 'string', nullable: true, example: '(11) 91234-5678'),
+                    new OA\Property(property: 'company', type: 'string', nullable: true, example: 'Padaria Exemplo'),
+                    new OA\Property(property: 'source', ref: '#/components/schemas/LeadSource'),
+                    new OA\Property(property: 'status', ref: '#/components/schemas/LeadStatus'),
+                    new OA\Property(property: 'notes', type: 'string', nullable: true, example: 'Pediu orçamento'),
+                ],
+            ),
+        ),
+        tags: ['Leads'],
+        parameters: [new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer'))],
+        responses: [
+            new OA\Response(response: 200, description: 'Lead atualizado', content: new OA\JsonContent(ref: '#/components/schemas/Lead')),
+            new OA\Response(response: 400, description: 'Lead finalizado (WON/LOST) não pode mudar de status', content: new OA\JsonContent(ref: '#/components/schemas/Message')),
+            new OA\Response(response: 401, description: 'X-Api-Key ausente ou inválida', content: new OA\JsonContent(ref: '#/components/schemas/Message')),
+            new OA\Response(
+                response: 404,
+                description: 'Lead não encontrado',
+                content: new OA\JsonContent(properties: [new OA\Property(property: 'error', type: 'string', example: 'Lead not found')]),
+            ),
+            new OA\Response(response: 422, description: 'Dados inválidos', content: new OA\JsonContent(ref: '#/components/schemas/ValidationError')),
+        ],
+    )]
     public function update(Request $request, $id)
     {
         $lead = Lead::find($id);
@@ -87,6 +186,18 @@ class LeadController extends Controller
         return response()->json($lead);
     }
 
+    #[OA\Delete(
+        path: '/leads/{id}',
+        summary: 'Remove um lead',
+        security: [['ApiKey' => []]],
+        tags: ['Leads'],
+        parameters: [new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer'))],
+        responses: [
+            new OA\Response(response: 200, description: 'Lead removido', content: new OA\JsonContent(ref: '#/components/schemas/Message')),
+            new OA\Response(response: 401, description: 'X-Api-Key ausente ou inválida', content: new OA\JsonContent(ref: '#/components/schemas/Message')),
+            new OA\Response(response: 404, description: 'Lead não encontrado'),
+        ],
+    )]
     public function destroy($id)
     {
         $lead = Lead::findOrFail($id);
