@@ -16,8 +16,14 @@ class CheckApiKey
      */
     public function handle(Request $request, Closure $next)
     {
-        if ($request->header('X-Api-Key') != config('app.api_key')) {
-            return response()->json(['message' => 'Unauthorized'], 401);
+        $expectedApiKey = (string) config('app.api_key');
+        $givenApiKey    = (string) $request->header('X-Api-Key');
+
+        if ($expectedApiKey === '' || ! hash_equals($expectedApiKey, $givenApiKey)) {
+            return response()->json(
+                ['message' => 'Unauthorized'],
+                401
+            );
         }
 
         return $next($request);
