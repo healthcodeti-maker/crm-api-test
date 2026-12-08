@@ -40,18 +40,23 @@ class LeadController extends Controller
     {
         $query = Lead::query();
 
-        if ($request->has('status')) {
+        if ($request->filled('status')) {
             $query->where('status', $request->status);
         }
 
-        if ($request->has('source')) {
+        if ($request->filled('source')) {
             $query->where('source', $request->source);
         }
 
-        if ($request->has('search')) {
-            $query->where('name', 'like', '%' . $request->search . '%')
-                ->orWhere('email', 'like', '%' . $request->search . '%')
-                ->orWhere('company', 'like', '%' . $request->search . '%');
+        if ($request->filled('search')) {
+            $term = '%' . $request->search . '%';
+            $query->where(
+                function ($q) use ($term) {
+                    $q->where('name', 'like', $term)
+                        ->orWhere('email', 'like', $term)
+                        ->orWhere('company', 'like', $term);
+                }
+            );
         }
 
         $leads = $query->orderBy('created_at', 'desc')->get();

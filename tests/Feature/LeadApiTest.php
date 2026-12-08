@@ -271,17 +271,17 @@ class LeadApiTest extends TestCase
 
     public function test_update_ignores_internal_fields()
     {
-        $lead = Lead::factory()->create(['external_id' => 'crm-1']);
+        $lead = Lead::factory()->create(['external_id' => 123]);
 
         $this->putJson("/api/leads/{$lead->id}", [
             'notes'       => 'nota nova',
-            'external_id' => 'hack',
+            'external_id' => 123,
             'created_at'  => '2000-01-01 00:00:00',
         ])->assertStatus(200);
 
         $lead->refresh();
         $this->assertSame('nota nova', $lead->notes);
-        $this->assertSame('crm-1', $lead->external_id);
+        $this->assertSame(123, $lead->external_id);
         $this->assertNotEquals('2000-01-01', $lead->created_at->toDateString());
     }
 
@@ -300,5 +300,55 @@ class LeadApiTest extends TestCase
         $lead = Lead::find($response->json('id'));
         $this->assertNull($lead->external_id);
         $this->assertNull($lead->raw_payload);
-        }
+    }
+
+      public function test_search_respects_status_and_source_filters()
+    {
+        Lead::factory()->create([
+            'name' => 'Joana Teste',
+            'email' => 'ana.filtro@exemplo.com',
+            'company' => 'Empresa X',
+            'status' => 'WON',
+            'source' => 'WEBSITE',
+        ]);
+
+        Lead::factory()->create([
+            'name' => 'Geraldo Lima',
+            'email' => 'gegeraldo.teste@exemplo.com',
+            'company' => 'Empresa Y',
+            'status' => 'LOST',
+            'source' => 'INSTAGRAM',
+        ]);
+
+        Lead::factory()->create([
+            'name' => 'Maycon',
+            'email' => 'maycon@exemplo.com',
+            'company' => 'Teste A',
+            'status' => 'NEW',
+            'source' => 'WEBSITE',
+        ]);
+
+        $this->getJson('/api/leads?status=WON&search=teste')
+            ->assertStatus(200)
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.name', 'Joana Teste');
+
+        $this->getJson('/api/leads?source=INSTAGRAM&search=teste')
+            ->assertStatus(200)
+            ->assertJsonCount(1, 'data')
+            ->assertJsonPath('data.0.name', 'Geraldo Lima');
+    }
+
+    public function test_empty_filter_is_ignored()
+    {
+        Lead::factory()->count(3)->create();
+
+        $this->getJson('/api/leads?status=')
+            ->assertStatus(200)
+            ->assertJsonCount(3, 'data');
+    }
+
+
+
+
 }

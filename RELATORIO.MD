@@ -115,7 +115,7 @@ O `validated()` garante que só entra o que foi validado. O `$fillable` é uma s
 - `update`: `$data = $request->validate([...])` e `$lead->update($data)`.
 - `SyncLeads`: `fill` trocado por `forceFill`, com `external_id` incluído.
 
-Commit: `fix(leads): impede atribuicao em massa de campos nao validados` (`<hash>`)
+Commit: `[fix-leads]: impede atribuicao em massa de campos nao validados`
 
 ## Testes
 Testado pelo Swagger com `PUT /api/leads/{id}`:
@@ -125,6 +125,81 @@ Testado pelo Swagger com `PUT /api/leads/{id}`:
 | Envio de `external_id` e `created_at` | gravava os dois ❌ | ignora os dois ✅ |
 | Envio de `notes` | gravava | grava ✅ |
 
+Automatizados (tests/Feature/LeadApiTest.php):
+- test_write_without_api_key_returns_401
+- test_write_with_wrong_api_key_returns_401
+- test_write_is_denied_when_api_key_is_not_configured
+
 ## Observações
 - O sync grava campos que não estão no `$fillable`. Com o `fill`, eles seriam descartados sem aviso, o `external_id` ficaria nulo e cada execução duplicaria os leads. O `forceFill` é seguro ali porque os dados vêm do CRM, não de quem chama a API.
 - Um PUT com JSON inválido ou vazio responde 200 sem alterar nada. O ideal seria 400 ou 422.
+
+# 4. Busca ignorava os filtros de status e origem
+
+## Problema
+Na listagem, o `search` usava `orWhere` sem agrupar. O SQL gerado era:
+```sql
+WHERE status = 'WON' AND name LIKE '%silva%' OR email LIKE '%silva%' OR company LIKE '%silva%'
+```
+Como o `AND` tem precede o `OR`, os filtros só valiam para o nome. `?status=WON&search=silva` trazia leads de qualquer status com "silva" no e-mail ou na empresa.
+
+E o uso do `has()` estava considerando filtros vazios: `?status=` virava `status IS NULL` e a lista voltava vazia.
+
+## Local
+`app/Http/Controllers/LeadController.php` (`index`)
+
+## Impacto
+O README diz que os filtros podem ser combinados. Na prática o que estava ocorrendo é o dashboard mostrar resultados errados ao combinar busca com status ou origem.
+
+## Risco
+🟠 Alto.
+
+## Recomendação
+Agrupar as condições da busca entre parênteses e ignorar filtros vazios.
+
+## Justificativa
+Correção pequena e localizada, que não muda o formato da resposta.
+
+## Alteração implementada
+São duas correções, uma para cada bug:
+- **Closure no `where`:** agrupa os `orWhere` da busca entre parênteses e corrige os filtros ignorados. O SQL passa a ser `WHERE status = ? AND (name LIKE ? OR email LIKE ? OR company LIKE ?)`.
+- **`has()` trocado por `filled()`** nos três filtros: um filtro vazio passa a ser ignorado.
+
+```php
+if ($request->filled('search')) {
+    $term = '%' . $request->search . '%';
+
+    $query->where(function ($q) use ($term) {
+        $q->where('name', 'like', $term)
+            ->orWhere('email', 'like', $term)
+            ->orWhere('company', 'like', $term);
+    });
+}
+```
+
+Commit: `[fix-search] - corrige busca que ignorava os filtros de status e origem`
+
+## Testes
+Manual, pelo Swagger. Criei três leads com "teste" em campos diferentes:
+
+| Lead | Onde está "teste" | Status | Origem |
+|---|---|---|---|
+| Joana Teste | nome | WON | WEBSITE |
+| Geraldo Lima | e-mail | LOST | INSTAGRAM |
+| Maycon | empresa | NEW | WEBSITE |
+
+| Busca | Antes | Depois |
+|---|---|---|
+| `status=WON&search=teste` | Joana, Geraldo e Maycon ❌ | só Joana ✅ |
+| `source=INSTAGRAM&search=teste` | Geraldo e Maycon ❌ | só Geraldo ✅ |
+| Sem nenhum filtro | todos os leads | todos os leads ✅ (`total` igual à soma do `summary`) |
+
+Automatizados (`tests/Feature/LeadApiTest.php`):
+- `test_can_search_leads`
+- `test_search_respects_status_and_source_filters`
+- `test_empty_filter_is_ignored`
+
+## Observações
+- O filtro continuava valendo quando o termo estava no nome. Só os resultados encontrados pelo e-mail ou pela empresa escapavam, por isso o bug passava despercebido em testes rápidos.
+- O teste `test_can_search_leads` existente só verificava o status 200, por isso não pegou o bug. Ele foi ajustado para conferir também os resultados retornados.
+
