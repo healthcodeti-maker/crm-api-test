@@ -243,4 +243,62 @@ class LeadApiTest extends TestCase
 
         $this->assertDatabaseCount('leads', 0);
     }
+    public function test_write_without_api_key_returns_401()
+    {
+        $lead = Lead::factory()->create();
+        $this->flushHeaders();
+
+        $this->putJson("/api/leads/{$lead->id}", ['notes' => 'x'])->assertStatus(401);
+    }
+
+    public function test_write_with_wrong_api_key_returns_401()
+    {
+        $lead = Lead::factory()->create();
+        $this->flushHeaders();
+
+        $this->withHeader('X-Api-Key', 'chave-errada')
+            ->putJson("/api/leads/{$lead->id}", ['notes' => 'x'])
+            ->assertStatus(401);
+    }
+
+    public function test_write_is_denied_when_api_key_is_not_configured()
+    {
+        config(['app.api_key' => null]);
+        $lead = Lead::factory()->create();
+
+        $this->putJson("/api/leads/{$lead->id}", ['notes' => 'x'])->assertStatus(401);
+    }
+
+    public function test_update_ignores_internal_fields()
+    {
+        $lead = Lead::factory()->create(['external_id' => 'crm-1']);
+
+        $this->putJson("/api/leads/{$lead->id}", [
+            'notes'       => 'nota nova',
+            'external_id' => 'hack',
+            'created_at'  => '2000-01-01 00:00:00',
+        ])->assertStatus(200);
+
+        $lead->refresh();
+        $this->assertSame('nota nova', $lead->notes);
+        $this->assertSame('crm-1', $lead->external_id);
+        $this->assertNotEquals('2000-01-01', $lead->created_at->toDateString());
+    }
+
+    public function test_store_ignores_internal_fields()
+    {
+        $this->fakeSources();
+
+        $response = $this->postJson('/api/leads', [
+            'name'        => 'Maria',
+            'email'       => 'maria@example.com',
+            'source'      => 'WEBSITE',
+            'external_id' => 'hack',
+            'raw_payload' => 'hack',
+        ])->assertStatus(201);
+
+        $lead = Lead::find($response->json('id'));
+        $this->assertNull($lead->external_id);
+        $this->assertNull($lead->raw_payload);
+        }
 }
