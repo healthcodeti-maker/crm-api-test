@@ -485,4 +485,23 @@ class LeadApiTest extends TestCase
 
         Log::shouldHaveReceived('error')->once();
     }
+
+    public function test_validation_error_returns_json_without_accept_header()
+    {
+        $this->fakeSources();
+        $response = $this->post('/api/leads', [], ['Accept' => '*/*']);
+
+        $response->assertStatus(422)
+            ->assertJsonStructure(['message', 'errors']);
+    }
+
+    public function test_update_validation_error_returns_json_without_accept_header()
+    {
+        $lead = Lead::factory()->create();
+
+        $response = $this->put("/api/leads/{$lead->id}", ['email' => 'invalido'], ['Accept' => '*/*']);
+
+        $response->assertStatus(422)
+            ->assertJsonValidationErrors('email');
+    }
 }

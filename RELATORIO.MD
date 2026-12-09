@@ -1,6 +1,17 @@
 # Relatório de análise — LeadCRM API
 
-# 0. Swagger
+ # | Problema | Risco | Status |
+|---|---|---|---|
+| 2 | Escrita liberada sem API Key quando `APP_API_KEY` não estava configurada | 🔴 Crítico | Corrigido |
+| 3 | POST e PUT gravavam campos internos (`external_id`, `raw_payload`, `synced_at`) | 🔴 Crítico | Corrigido |
+| 7 | Sync importava só 100 de 137 leads, e uma falha do CRM passava em silêncio | 🔴 Crítico | Corrigido |
+| 4 | Busca combinada com filtro ignorava o `status` e a `source` | 🟠 Alto | Corrigido |
+| 5 | Lead finalizado não podia ser editado, e reenviar o próprio e-mail dava 422 | 🟠 Alto | Corrigido |
+| 6 | PUT aceitava origem inválida e respondia em formato diferente do GET | 🟠 Alto | Corrigido |
+| 8 | Erro de validação sem `Accept: application/json` virava redirect (405 no Swagger) | 🟡 Médio | Corrigido |
+| 1 | API sem documentação de requisições e respostas | 🟢 Baixo | Swagger adicionado |
+
+# 1. Swagger
 
 ## Problema
 A API não tinha documentação de requisições, respostas e erros. Existia só a tabela de rotas do README.
@@ -31,7 +42,7 @@ Gerar a documentação OpenAPI com o L5-Swagger.
 
 Acesso: `http://localhost:8000/api/documentation`
 
-Commit: `928681a089052e973c5d28b28298033e00c557e5`
+Commit: `[swagger] - adiciona swagger ao projeto`
 
 ## Testes
 - `php artisan l5-swagger:generate` roda sem erro.
@@ -420,3 +431,112 @@ Automatizados (`tests/Feature/LeadApiTest.php`):
 - **Leads removidos no CRM:** o sync só cria e atualiza, nunca remove. Um lead apagado no CRM continua na base local. Também é ponto para alinhar com o time.
 - **503 no POST e no PUT:** o `getSources()` continua sem timeout e sem tratamento de falha. Fica como melhoria: aplicar o mesmo padrão e responder 503 "CRM indisponível".
 
+# 8. Erro de validação virava redirect em vez de retornar JSON
+
+## Problema
+Quando a requisição chega sem `Accept: application/json`, o Laravel trata o erro de validação como se fosse um formulário HTML. Em vez de responder 422 com os erros em JSON, ele faz um redirect 302 para a página anterior.
+
+Pelo Swagger isso aparece como 405: o Swagger manda `Accept: */*`, recebe o 302 de volta para `/api/documentation`, e o navegador repete o PUT nessa rota, que só aceita GET.
+
+## Local
+- `app/Http/Kernel.php` (grupo de middleware `api`)
+
+## Impacto
+- Quem testa pelo Swagger, pelo Insomnia ou pelo curl sem esse header vê um 405 ou um 302 sem nenhuma mensagem e acha que a API está quebrada.
+- O cliente não recebe o campo `errors`, então não sabe o que corrigir.
+
+## Risco
+🟡 Médio. Os dados não correm risco, mas qualquer erro de validação fica ilegível para quem não manda o header. Isso inclui o Swagger, que é a documentação entregue junto com a API.
+
+## Recomendação
+Rota de API sempre responde JSON, independente do header que o cliente mandar.
+
+## Justificativa
+O README pede `Accept: application/json`, mas uma API não deveria depender do cliente lembrar disso. O próprio Swagger do projeto que adicionei não manda esse header.
+
+Os testes automatizados não pegavam o problema porque todos usam `postJson` e `putJson`, que já enviam o header. Por isso a suíte passava e o erro só aparecia no uso real.
+
+## Alteração implementada
+Criei o middleware `app/Http/Middleware/ForceJsonResponse.php`:
+
+```php
+public function handle(Request $request, Closure $next)
+{
+    $request->headers->set('Accept', 'application/json');
+
+    return $next($request);
+}
+```
+
+E registrei como primeiro item do grupo `api` em `app/Http/Kernel.php`:
+
+```php
+'api' => [
+    \App\Http\Middleware\ForceJsonResponse::class,
+    // \Laravel\Sanctum\Http\Middleware\EnsureFrontendRequestsAreStateful::class,
+    'throttle:api',
+    \Illuminate\Routing\Middleware\SubstituteBindings::class,
+],
+```
+
+O middleware vale para todas as rotas `/api/*`. O `/api/documentation` do Swagger fica no grupo `web` e não é afetado.
+
+Commit: `[fix-json] - força resposta JSON nas rotas da API`
+
+## Testes
+Manual, com curl e pelo Swagger, num PUT com e-mail inválido e `Accept: */*`:
+
+| Cenário | Antes | Depois |
+|---|---|---|
+| curl com `Accept: */*` | 302 redirect ❌ | 422 com `message` e `errors` ✅ |
+| Swagger | 405 ❌ | 422 com `message` e `errors` ✅ |
+
+Automatizados (`tests/Feature/LeadApiTest.php`), usando `post` e `put` sem `Json` de propósito:
+- `test_validation_error_returns_json_without_accept_header` (POST)
+- `test_update_validation_error_returns_json_without_accept_header` (PUT)
+
+## Observações
+- O teste deste item simula o CRM com `fakeSources()`, porque o foco aqui é o formato da resposta. A queda do CRM fica como item 1 de "O que eu faria com mais tempo".
+
+---
+
+# O que eu faria com mais tempo
+
+Em ordem de prioridade:
+
+1. **Tratar a queda do CRM no POST e no PUT.** O `getSources()` não tem timeout e não confere se o CRM respondeu com erro.
+   - Se o CRM devolve erro, a lista de origens volta vazia e qualquer origem é recusada: o usuário recebe 422 "origem inválida", quando o problema é o CRM.
+   - Se o CRM nem responde, o POST quebra com 500 e expõe a exceção do Guzzle.
+   - Aplicaria o mesmo padrão do sync (timeout e exceção no client) e responderia 503 "CRM indisponível".
+
+2. **Padronizar os erros no `Handler`.** Hoje cada endpoint responde de um jeito: o PUT devolve `{"message": "Lead não encontrado"}` e o DELETE, que usa `findOrFail`, devolve o 404 padrão do Laravel, em inglês. Centralizar no `Handler` deixa todos os erros no mesmo formato.
+
+3. **Paginar o `GET /leads`.** Hoje ele usa `->get()` e devolve a base inteira. Com 137 leads ainda funciona, mas a base só cresce a cada sync. Depende da dúvida 2, porque paginar muda o formato da resposta.
+
+4. **Gravar no sync só quando algo mudou.** Hoje todo lead importado é regravado de hora em hora e o `updated_at` perde o sentido.
+
+5. **Evoluir a autenticação.**:
+   - registrar um aviso quando a `APP_API_KEY` não está configurada;
+   - aceitar mais de uma chave, para conseguir trocar a chave sem derrubar ninguém;
+   - mais pra frente se fizer sentido a regra do negócio, um token por consumidor com Sanctum, que já está instalado no projeto.
+
+6. **Criar o `UpdateLeadRequest`.** O `store` valida num Form Request e o `update` valida dentro do controller. Mover para um Form Request deixa os dois iguais. Só por questão de organização.
+
+---
+
+# Dúvidas para o time
+
+1. **Nos leads que vêm do CRM, quem é dono do cadastro?** Se for o CRM, o PUT deveria recusar a edição de nome, e-mail, telefone, empresa e origem, porque o sync desfaz a alteração em até 1 hora. Isso entra na questão que está apontado em outras seções do que faria mais sentido.
+
+2. **Quem consome os GETs hoje?** Disso dependem duas decisões: exigir a API Key nas rotas GET, e paginar o `GET /leads`, o que muda o formato da resposta.
+
+3. **Alguém lê o `id` na raiz da resposta do POST ou do PUT?** Agora a resposta vem dentro de `data`. Se alguém lê na raiz, é preciso avisar antes de subir.
+
+4. **Lead apagado no CRM deve sumir daqui?** Hoje ele continua na base local. As opções são apagar, marcar como inativo ou manter. Esse é um ponto a ser levantado com o time.
+
+5. **Como o time fica sabendo hoje quando um comando agendado falha?** Quando o CRM cai, o sync grava `Log::error` e termina com exit code 0, como exige o teste original `test_sync_command_does_not_fail_when_crm_is_unavailable`. Para o agendador, a execução deu certo. A forma de avisar depende do que já existe:
+   - se alguém já monitora o `laravel.log`, o `Log::error` já chega e não precisa mudar nada agora;
+   - se o aviso depende do agendador, o comando precisa retornar `FAILURE` para usar `->onFailure()` no `Kernel.php` e mandar e-mail ou Slack, e o teste original precisa mudar.
+6. **O e-mail do lead deve ser único?** A API exige e-mail único no POST e no PUT, mas o CRM não segue essa regra: entre os 137 leads importados, 3 e-mails aparecem mais de uma vez. Se o e-mail não precisa ser único, a validação `unique` da API está errada e impede cadastros legítimos. Se precisa, os dados do CRM têm duplicatas para limpar.
+
+OBS: Foi utilizado ferramenta de IA como apoio para levantar hipóteses na leitura do código e revisão de texto.
