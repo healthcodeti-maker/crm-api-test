@@ -11,7 +11,15 @@ class Lead extends Model
 
     const STATUSES = ['NEW', 'CONTACTED', 'QUALIFIED', 'PROPOSAL', 'WON', 'LOST'];
 
-    protected $guarded = [];
+    protected $fillable = [
+        'name',
+        'email',
+        'phone',
+        'company',
+        'status',
+        'source',
+        'notes',
+    ];
 
     protected $casts = [
         'synced_at' => 'datetime',
