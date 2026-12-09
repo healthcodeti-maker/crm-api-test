@@ -5,6 +5,7 @@ namespace App\Console\Commands;
 use App\Models\Lead;
 use App\Services\CrmApiClient;
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\Log;
 
 class SyncLeads extends Command
 {
@@ -30,10 +31,18 @@ class SyncLeads extends Command
     public function handle()
     {
         $client = new CrmApiClient();
-        $leads = $client->getLeads();
+
+        try {
+            $leads = $client->getLeads();
+        } catch (\Exception $e) {
+            Log::error('leads:sync falhou ao buscar leads no CRM', ['erro' => $e->getMessage()]);
+            $this->error('CRM indisponível: ' . $e->getMessage());
+            return Command::SUCCESS;
+        }
 
         $this->info('Leads recebidos: ' . count($leads));
-
+        $created = 0;
+        $updated = 0;
         foreach ($leads as $item) {
             $lead = Lead::firstOrNew(['external_id' => $item['id']]);
 
@@ -57,10 +66,16 @@ class SyncLeads extends Command
                 $lead->notes  = $item['notes'];
             }
 
+            $lead->exists ? $updated++ : $created++;
             $lead->save();
         }
 
-        $this->info('Sincronização concluída.');
+        $this->info("Sincronização concluída: {$created} criados, {$updated} atualizados.");
+        Log::info('leads:sync concluído', [
+            'recebidos'   => count($leads),
+            'criados'     => $created,
+            'atualizados' => $updated,
+        ]);
 
         return Command::SUCCESS;
     }

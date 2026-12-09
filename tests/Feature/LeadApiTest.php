@@ -6,6 +6,7 @@ use App\Models\Lead;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
+use Illuminate\Support\Facades\Log;
 
 class LeadApiTest extends TestCase
 {
@@ -302,7 +303,7 @@ class LeadApiTest extends TestCase
         $this->assertNull($lead->raw_payload);
     }
 
-      public function test_search_respects_status_and_source_filters()
+    public function test_search_respects_status_and_source_filters()
     {
         Lead::factory()->create([
             'name' => 'Joana Teste',
@@ -348,7 +349,7 @@ class LeadApiTest extends TestCase
             ->assertJsonCount(3, 'data');
     }
 
-      public function test_can_update_notes_of_closed_lead()
+    public function test_can_update_notes_of_closed_lead()
     {
         $lead = Lead::factory()->create(['status' => 'WON']);
 
@@ -447,7 +448,41 @@ class LeadApiTest extends TestCase
             ->assertJsonMissingPath('data.raw_payload');
     }
 
+    public function test_sync_imports_all_pages_from_crm()
+    {
+        $lead = fn($id) => [
+            'id' => $id,
+            'name' => "Lead {$id}",
+            'email' => "lead{$id}@exemplo.com",
+            'phone' => null,
+            'company' => null,
+            'source' => 'WEBSITE',
+            'status' => 'NEW',
+            'notes' => null,
+            'created_at' => now()->toDateTimeString(),
+        ];
 
+        Http::fake([
+            '*/leads*' => Http::sequence()
+                ->push(['data' => [$lead(1), $lead(2)], 'meta' => ['current_page' => 1, 'last_page' => 2]])
+                ->push(['data' => [$lead(3)], 'meta' => ['current_page' => 2, 'last_page' => 2]]),
+        ]);
 
+        $this->artisan('leads:sync')->assertExitCode(0);
 
+        $this->assertDatabaseCount('leads', 3);
+        $this->assertDatabaseHas('leads', ['external_id' => 3]);
+    }
+
+    public function test_sync_logs_error_when_crm_is_unavailable()
+    {
+        Log::spy();
+        Http::fake(['*' => Http::response(['error' => 'internal_error'], 500)]);
+
+        $this->artisan('leads:sync')
+            ->expectsOutputToContain('CRM indisponível')
+            ->assertExitCode(0);
+
+        Log::shouldHaveReceived('error')->once();
+    }
 }

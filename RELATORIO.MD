@@ -327,4 +327,96 @@ Automatizados (`tests/Feature/LeadApiTest.php`):
 - `test_store_returns_lead_resource`
 
 ## Observações
-- **Mudança de contrato:** a resposta do POST e do PUT agora vem dentro de `data`. O teste `test_store_ignores_internal_fields` quebrou por isso: lia `json('id')` e passou a ler `json('data.id')`. Quem consome a API (dashboard, automações) e lê o `id` na raiz vai quebrar do mesmo jeito. Como o GET já usava `data`, padronizar é o certo, mas é geralmente é necessário avisar quem consome a api para se adequar antes de subir.
+- **Mudança de contrato:** a resposta do POST e do PUT agora vem dentro de `data`. O teste `test_store_ignores_internal_fields` quebrou por isso: lia `json('id')` e passou a ler `json('data.id')`. Quem consome a API (dashboard, automações) e lê o `id` na raiz vai quebrar do mesmo jeito. Como o GET já usava `data`, padronizar é o certo, mas geralmente é necessário avisar quem consome a api para se adequar antes de subir.
+
+# 7. Sync importava só a primeira página do CRM
+
+## Problema
+O `CrmApiClient::getLeads()` fazia uma única chamada com `per_page=100` e ignorava o `meta.last_page` da resposta. O CRM tem 137 leads em 2 páginas, e o sync importava só os 100 da primeira.
+
+Qualquer falha na chamada (token inválido, erro 500) fazia o método devolver `[]`. O comando mostrava "Leads recebidos: 0" e "Sincronização concluída.", terminava com exit 0 e não registrava nada em log. A chamada também não tinha timeout.
+
+## Local
+- `app/Services/CrmApiClient.php` (`getLeads`)
+- `app/Console/Commands/SyncLeads.php`
+
+## Impacto
+O `leads:sync` roda de hora em hora (`Kernel.php`). A cada execução, 37 leads deixavam de ser importados, sem nenhum aviso, e o time comercial nunca via esses contatos. Se o token do CRM expirasse, o sync parava de importar e continuava reportando sucesso.
+
+Com a correção, todos os leads do CRM chegam à base, e uma falha na integração aparece no terminal e no log dessa forma facilitando a descoberta de problemas na integração.
+
+## Risco
+🔴 Crítico. É perda de dados silenciosa, num processo automático.
+
+## Recomendação
+Buscar todas as páginas até `meta.last_page`, adicionar timeout e tornar a falha visível em log.
+
+## Justificativa
+A paginação é o que o próprio CRM informa na resposta. Lançar exceção na falha, em vez de devolver `[]`, impede que "o CRM falhou" seja confundido com "o CRM não tem leads".
+
+Mantive o exit 0 quando o CRM está indisponível porque o teste `test_sync_command_does_not_fail_when_crm_is_unavailable` define esse comportamento, e pode ter sido uma decisão interna. A falha passou a ficar visível no terminal e no log, sem contrariar o teste.
+
+## Alteração implementada
+```php
+public function getLeads(): array
+{
+    $first = $this->fetchLeadsPage(1);
+
+    $leads = $first->json('data') ?? [];
+    $lastPage = (int) $first->json('meta.last_page', 1);
+
+    if ($lastPage > 1) {
+        foreach (range(2, $lastPage) as $page) {
+            $leads = array_merge($leads, $this->fetchLeadsPage($page)->json('data') ?? []);
+        }
+    }
+
+    return $leads;
+}
+```
+- `fetchLeadsPage()` concentra a chamada HTTP, com `timeout(10)` e uma `RuntimeException` quando a resposta falha.
+- O `if ($lastPage > 1)` evita um problema do PHP: `range(2, 1)` devolver `[2, 1]`, e o sync buscar páginas repetidas.
+- Sem `meta` na resposta, o código assume uma página, como era antes.
+O `try/catch` fica no `SyncLeads`, e não no client. O client só avisa que falhou; quem decide o que fazer é quem chama. O sync registra e encerra, e o POST e o PUT, no futuro, podem responder 503 com o mesmo client.
+
+```php
+try {
+    $leads = $client->getLeads();
+} catch (\Exception $e) {
+    Log::error('leads:sync falhou ao buscar leads no CRM', ['erro' => $e->getMessage()]);
+    $this->error('CRM indisponível: ' . $e->getMessage());
+
+    return Command::SUCCESS;
+}
+```
+Ao final, o comando informa e registra em log quantos leads foram criados e atualizados.
+
+Commit: `[fix-sync] - importa todas as paginas do CRM e registra falhas em log`
+
+## Testes
+Manual, com a API real do CRM, numa base limpa (`migrate:fresh` e `leads:sync`):
+
+| Cenário | Antes | Depois |
+|---|---|---|
+| CRM com 137 leads em 2 páginas | 100 importados, "concluída" ❌ | 137 importados ✅ |
+| Segunda execução do sync | — | 0 criados, 137 atualizados, sem duplicar ✅ |
+| CRM recusa a requisição (token inválido) | "Leads recebidos: 0", "concluída", sem log ❌ | "CRM indisponível" no terminal e `Log::error` ✅ |
+
+O total de 137 vem do próprio CRM: `meta.total = 137` e `meta.last_page = 2`. A página 2 tem os 37 leads que não eram importados.
+
+Automatizados (`tests/Feature/LeadApiTest.php`):
+- `test_sync_imports_all_pages_from_crm`: antes da correção importava 2 de 3 leads
+- `test_sync_logs_error_when_crm_is_unavailable`
+
+## Observações
+- **Exit code:** o correto seria retornar `FAILURE` quando o CRM falha, para que o agendador e o monitoramento percebam. Não mudei porque contraria um teste existente. Ponto para alinhar com o time.
+- **Falha no meio da paginação:** se a página 2 falha, o sync inteiro é abortado e nada é gravado naquela execução. Como o sync faz upsert por `external_id` e não apaga leads, importar só o que chegou também seria seguro; escolhi abortar para manter a execução consistente e a falha explícita.
+- **Quem é dono dos dados de cadastro (regra de negócio a alinhar):** a cada execução o sync regrava todos os leads importados com os dados do CRM (`name`, `email`, `phone`, `company`, `source`) e preserva só `status` e `notes`. O próprio código indica que essa é a intenção: o comentário no `SyncLeads` diz que, depois da importação, "status e observações ficam por conta do time comercial", e o `StoreLeadRequest` diz que as origens são cadastradas no CRM central. Ou seja, nos leads importados o CRM é a fonte da verdade do cadastro, e esta API fica encarregada do andamento comercial.
+
+  O problema é que o PUT aceita editar esses campos num lead importado e responde 200, mas a alteração é desfeita em até 1 hora, no próximo sync. Quem usa a API acha que corrigiu o dado e não corrigiu. Leads criados direto pela API (sem `external_id`) não têm esse problema.
+
+  Sugestão: no PUT, recusar com 422 a edição de campos de cadastro em leads com `external_id`, com uma mensagem orientando a alterar no CRM central. Não implementei porque é uma regra de negócio a confirmar com o time: bloquear sem confirmar pode quebrar algum fluxo usado hoje, como uma correção urgente de informação.
+- **`updated_at` sem significado:** como o `synced_at` muda a cada execução, todo lead importado é regravado de hora em hora, e o `updated_at` deixa de indicar quando alguém realmente editou o lead. Melhoria simples a ser aplicada: só salvar quando algum dado vindo do CRM mudou, sem contar o `synced_at`.
+- **Leads removidos no CRM:** o sync só cria e atualiza, nunca remove. Um lead apagado no CRM continua na base local. Também é ponto para alinhar com o time.
+- **503 no POST e no PUT:** o `getSources()` continua sem timeout e sem tratamento de falha. Fica como melhoria: aplicar o mesmo padrão e responder 503 "CRM indisponível".
+

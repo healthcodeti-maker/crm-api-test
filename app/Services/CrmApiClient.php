@@ -8,17 +8,18 @@ class CrmApiClient
 {
     public function getLeads(): array
     {
-        $response = Http::withToken(config('services.crm_api.token'))
-            ->acceptJson()
-            ->get(config('services.crm_api.url') . '/leads', [
-                'per_page' => 100,
-            ]);
+        $first = $this->fetchLeadsPage(1);
 
-        if ($response->failed()) {
-            return [];
+        $leads = $first->json('data') ?? [];
+        $lastPage = (int) $first->json('meta.last_page', 1);
+
+        if ($lastPage > 1) {
+            foreach (range(2, $lastPage) as $page) {
+                $leads = array_merge($leads, $this->fetchLeadsPage($page)->json('data') ?? []);
+            }
         }
 
-        return $response->json()['data'];
+        return $leads;
     }
 
     public function getSources(): array
@@ -28,5 +29,22 @@ class CrmApiClient
             ->get(config('services.crm_api.url') . '/sources');
 
         return collect($response->json('data'))->pluck('code')->all();
+    }
+
+    private function fetchLeadsPage(int $page)
+    {
+        $response = Http::withToken(config('services.crm_api.token'))
+            ->acceptJson()
+            ->timeout(10)
+            ->get(config('services.crm_api.url') . '/leads', [
+                'per_page' => 100,
+                'page'     => $page,
+            ]);
+
+        if ($response->failed()) {
+            throw new \RuntimeException("CRM respondeu {$response->status()} na página {$page}");
+        }
+
+        return $response;
     }
 }
